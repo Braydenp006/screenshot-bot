@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory() as t:
             pic(root / f"android/phone-{theme}-home.png", (360, 800), c)
             pic(root / f"web/chromium-desktop-{theme}-home.png", (1280, 800), c)
         pic(root / "web/mystery.png", (100, 100), (0, 0, 0))
+        (root / "android/fold-inner-light-home.png").write_bytes(b"[Warning] Multiple displays were found")  # a failed capture
     pic(new / "android/phone-light-home.png", (360, 800), (245, 240, 230), box=(40, 100, 200, 300))  # a real change
     Image.open(new / "ios/iphone-light-home.png").save(new / "ios/iphone-light-home.png", compress_level=1)  # same pixels
     pic(new / "android/phone-light-settings.png", (360, 800), (245, 240, 230))  # new screen
@@ -40,6 +41,7 @@ with tempfile.TemporaryDirectory() as t:
     assert c["changed"] == ["android/phone-light-home.png"], c
     assert "android/phone-light-settings.png" in c["added"] and "ios/ipad-dark-home.png" in c["added"], c
     assert c["removed"] == ["ios/ipad-dark-gone.png"], c
+    assert not any("fold-inner" in r for r in c["changed"] + c["added"]), c
     assert (t / "changes/diff/android/phone-light-home.png").is_file()
 
     run("gallery", str(new), "--config", str(config))

@@ -10,9 +10,14 @@
   waits until `dumpsys window` shows the app holding focus, retries three times, and if it never does, takes no picture.
 - **One crash should not cost an hour.** If the first screen on a device never opens, the rest of that device's screens
   are skipped and the run fails at the end, after every picture that worked is uploaded.
+- **Full-screen apps get a one-time tip.** An app that hides the navigation or status bar makes Android show "Viewing full
+  screen" once, in a window that takes the focus and covers the app. `settings put secure immersive_mode_confirmations
+  confirmed` marks it as seen.
 - **The clock changes every picture.** System UI demo mode fixes the status bar at 9:41 with full battery and signal.
 - **Screens sleep and photograph black.** `svc power stayon true`, and animations off so pictures are not mid-transition.
 - **Rotation.** Turn off auto-rotate and set `user_rotation` yourself; a tablet's natural orientation may be landscape.
+- **Foldables have two displays.** `adb exec-out screencap -p` then writes a warning into the PNG and the file is broken.
+  Take each display with `screencap -d <id>` to a file on the device, pull it, and keep the largest (the one that is on).
 - **Foldables.** `adb emu fold` / `adb emu unfold` on a `pixel_fold` profile. Keep it non-fatal: not every runner image
   has the profile.
 - **KVM.** GitHub's Linux runners have it, but `/dev/kvm` needs a udev rule to be usable (in the template).

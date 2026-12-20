@@ -61,8 +61,31 @@ jobs:
             demo() { adb shell am broadcast -a com.android.systemui.demo -e command "$@" >/dev/null || true; }
             demo enter; demo clock -e hhmm 0941; demo battery -e level 100 -e plugged false
             demo network -e wifi show -e level 4 -e mobile show -e datatype none -e level 4; demo notifications -e visible false
+            # An app that hides the system bars makes Android show a one-time "Viewing full screen" tip that takes the
+            # focus and covers the picture. Mark it as already seen.
+            adb shell settings put secure immersive_mode_confirmations confirmed
             adb install -r -g "$apk"
             broken=""
+          }
+          # One picture of the screen. A foldable has two displays, where a plain `screencap -p` writes a warning into the
+          # picture and breaks it: there each display is taken on its own and the largest kept (an off display compresses
+          # to almost nothing). A file that is not a PNG counts as a failed picture, never published.
+          screen_png() { # $1 output path
+            ids=$(adb shell dumpsys SurfaceFlinger --display-id 2>/dev/null | sed -n 's/^Display \([0-9]*\).*/\1/p' | tr -d '\r' || true)
+            if [ "$(echo "$ids" | grep -c .)" -le 1 ]; then
+              adb exec-out screencap -p > "$1" || true
+            else
+              best=0; rm -f "$1"
+              for id in $ids; do
+                adb exec-out screencap -d "$id" -p > "$1.try" || continue
+                size=$(stat -c %s "$1.try")
+                if [ "$(head -c 8 "$1.try" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ] && [ "$size" -gt "$best" ]; then
+                  best=$size; mv "$1.try" "$1"
+                fi
+              done
+              rm -f "$1.try"
+            fi
+            if [ "$(head -c 8 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" != 89504e470d0a1a0a ]; then rm -f "$1"; return 1; fi
           }
           halt() { adb emu kill || true; while adb devices | grep -q emulator; do sleep 2; done; }
           # Opens one screen and waits until the app really holds focus. A screen that never opens gets no picture (never
@@ -90,7 +113,7 @@ jobs:
               return 0
             fi
             sleep 5 # let the first frame and the sample data finish drawing
-            adb exec-out screencap -p > "$out"
+            if ! screen_png "$out"; then echo "::error::$out: no picture could be taken"; echo "$out: no picture" >> out/failed.txt; fi
           }
           shoot() { # $1 name prefix: <form>-<theme>
             first=first

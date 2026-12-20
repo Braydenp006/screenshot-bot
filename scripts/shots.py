@@ -44,6 +44,19 @@ def load_config(path: str | None) -> dict:
 # Sorting pictures into platforms, form factors, screens and themes
 # ---------------------------------------------------------------------------------------------------------------------
 
+def readable(path: Path) -> bool:
+    """False for a file that only claims to be a picture (a failed capture), so it is skipped with a warning."""
+    if path.suffix.lower() not in PICTURES:
+        return True
+    try:
+        with Image.open(path) as im:
+            im.verify()
+        return True
+    except Exception:
+        print(f"warning: {path} is not a readable picture, skipped")
+        return False
+
+
 def theme_of(stem: str) -> str | None:
     for part in re.split(r"[-_.]", stem.lower()):
         if part in THEMES:
@@ -73,7 +86,7 @@ def classify(site: Path, config: dict) -> list[dict]:
         folder = site / plat["folder"]
         if not folder.is_dir():
             continue
-        files = sorted(f for f in folder.rglob("*") if f.is_file() and f.suffix.lower() in PICTURES + VIDEOS)
+        files = sorted(f for f in folder.rglob("*") if f.is_file() and f.suffix.lower() in PICTURES + VIDEOS and readable(f))
         forms = plat.get("forms") or [{"name": plat["name"], "match": "*"}]
         buckets: dict[str, list] = {f["name"]: [] for f in forms}
         for f in files:
@@ -254,7 +267,8 @@ def pictures_in(d: Path) -> dict[str, Path]:
     if not d.is_dir():
         return {}
     return {f.relative_to(d).as_posix(): f for f in d.rglob("*")
-            if f.is_file() and f.suffix.lower() in PICTURES and not f.relative_to(d).as_posix().startswith(("changes/", THUMBS + "/"))}
+            if f.is_file() and f.suffix.lower() in PICTURES and not f.relative_to(d).as_posix().startswith(("changes/", THUMBS + "/"))
+            and readable(f)}
 
 
 def compare(old: Path, new: Path, out: Path, threshold: float, tolerance: int, source: str = "") -> dict:
@@ -385,7 +399,7 @@ def readme(site: Path, config: dict, out: Path, threshold: float, tolerance: int
     written = []
     for entry in spec.get("images", []):
         paths = [site / p for p in entry["shots"]]
-        missing = [p for p in paths if not p.is_file()]
+        missing = [p for p in paths if not p.is_file() or not readable(p)]
         if missing:
             print(f"readme: {entry['name']}: kept as it was, missing {', '.join(str(m.relative_to(site)) for m in missing)}")
             continue
