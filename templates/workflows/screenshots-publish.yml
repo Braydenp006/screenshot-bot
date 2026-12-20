@@ -1,0 +1,140 @@
+name: Publish screenshots
+
+# screenshot-bot. After a picture-taking run:
+# - on main, its pictures go to the `screenshots` branch, whose README is a gallery of every picture sorted by platform and
+#   form factor, with a `changes` folder showing before, after and a red diff for every screen that changed. Then the
+#   framed light-and-dark pictures in docs/screenshots (shown in the main README between the screenshot-bot markers) are
+#   rebuilt, and committed to main only when one really changed.
+# - on any other branch, its pictures are compared with main's, and the diff is uploaded as the `screenshot-changes`
+#   artifact, with a list in the run's summary. Nothing is pushed.
+# Each picture workflow uploads an artifact named screenshots-<folder>; it lands in <folder>/.
+# When several picture workflows run for one commit, the pictures go up together once all are done.
+on:
+  workflow_run:
+    workflows: ["Screenshots web", "Screenshots iOS", "Screenshots Android"] # TODO: the `name:` of each picture workflow
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-screenshots-${{ github.event.workflow_run.head_branch }} # one at a time per branch: they push to the same places
+  cancel-in-progress: false
+
+jobs:
+  pictures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # the screenshots branch, and docs/screenshots on main
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+    steps:
+      # The tools come from the default branch, never from the branch that took the pictures, because this job can push.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - run: python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+      - name: Download this commit's pictures
+        id: got
+        run: |
+          shopt -s nullglob
+          # Every picture-taking run for this commit on this branch. Until each has finished, publish nothing: the last to
+          # finish publishes them all, so the branch never mixes two commits. A workflow that did not run for this commit
+          # keeps its pictures from before.
+          # The workflows this one listens to, read from its own `on:` (yq is on GitHub's runners).
+          names=$(yq -o=json '.on.workflow_run.workflows' .github/workflows/screenshots-publish.yml)
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$SHA&branch=$BRANCH&per_page=100" \
+            | jq --argjson names "$names" -c '[.workflow_runs[] | select(.name as $n | $names | index($n))] | group_by(.name) | map(max_by(.run_number))')
+          if [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")" != 0 ]; then
+            echo "another picture run is still going for ${SHA::7}: it publishes them all when it finishes"; exit 0
+          fi
+          mkdir -p new && : > new/.folders
+          for id in $(jq -r '.[].id' <<<"$runs"); do
+            gh run download "$id" -R "$GITHUB_REPOSITORY" -D "got/$id" -p 'screenshots-*' || true
+            for a in got/$id/screenshots-*/; do
+              f=$(basename "$a"); f=${f#screenshots-}
+              [ -n "$(find "$a" -type f \( -name '*.png' -o -name '*.jpg' -o -name '*.mp4' \) | head -1)" ] || continue
+              mkdir -p "new/$f" && cp -R "$a". "new/$f/"
+              echo "$f" >> new/.folders
+            done
+          done
+          [ -s new/.folders ] || { echo "no pictures for this commit"; exit 0; }
+          links=$(jq -r 'map("[\(.name)](\(.html_url))") | join(", ")' <<<"$runs")
+          echo "source=From $links, commit \`${SHA::7}\`." >> "$GITHUB_OUTPUT"
+          echo "ready=1" >> "$GITHUB_OUTPUT"
+      - name: Get the pictures on the screenshots branch, to compare with
+        if: steps.got.outputs.ready
+        run: |
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git clone -q --depth 1 --branch screenshots "$url" site 2>/dev/null; then :; else
+            git init -q site && git -C site checkout -q --orphan screenshots && git -C site remote add origin "$url"
+          fi
+      - name: Compare
+        if: steps.got.outputs.ready
+        env:
+          SOURCE: ${{ steps.got.outputs.source }}
+        run: |
+          # Only the folders this run made are compared: the others are not replaced.
+          mkdir -p before after
+          while read -r f; do
+            if [ -d "site/$f" ]; then mkdir -p "before/$f" && cp -R "site/$f/." "before/$f/"; fi
+            mkdir -p "after/$f" && cp -R "new/$f/." "after/$f/"
+          done < new/.folders
+          python3 tools/screenshots/shots.py compare before after changes --config tools/screenshots/config.json --source "$SOURCE" --json changes.json
+          {
+            echo "### Screenshots"; echo
+            jq -r '"\(.changed | length) changed, \(.added | length) new, \(.removed | length) gone."' changes.json; echo
+            jq -r '(.changed | map("- changed: " + .)) + (.added | map("- new: " + .)) + (.removed | map("- gone: " + .)) | .[]' changes.json | head -100
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Another branch: the diff to download, nothing pushed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.got.outputs.ready && github.event.workflow_run.head_branch != github.event.repository.default_branch
+        with:
+          name: screenshot-changes
+          path: changes/
+          if-no-files-found: ignore
+
+      # The default branch: the gallery on the screenshots branch.
+      - name: Put them on the screenshots branch
+        if: steps.got.outputs.ready && github.event.workflow_run.head_branch == github.event.repository.default_branch
+        env:
+          SOURCE: ${{ steps.got.outputs.source }}
+        run: |
+          while read -r f; do rm -rf "site/$f" && mkdir -p "site/$f" && cp -R "new/$f/." "site/$f/"; done < new/.folders
+          rm -rf site/changes
+          if [ -d changes ]; then cp -R changes site/changes; fi
+          python3 tools/screenshots/shots.py gallery site --config tools/screenshots/config.json --source "$SOURCE"
+          cd site
+          git add -A
+          git diff --cached --quiet && { echo "nothing changed"; exit 0; }
+          # One commit only, so the branch does not grow with every run's pictures.
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "screenshots from ${SHA::7}"
+          tree=$(git rev-parse HEAD^{tree})
+          new=$(git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit-tree "$tree" -m "latest screenshots")
+          git push -q -f origin "$new:refs/heads/screenshots"
+          echo "Gallery: https://github.com/$GITHUB_REPOSITORY/tree/screenshots" >> "$GITHUB_STEP_SUMMARY"
+
+      # The default branch: the README's framed pictures, committed only when one really changed. A push made with this job's token
+      # starts no other workflow, so this never loops.
+      - name: Update the README's pictures on main
+        if: steps.got.outputs.ready && github.event.workflow_run.head_branch == github.event.repository.default_branch
+        run: |
+          python3 tools/screenshots/shots.py readme site --config tools/screenshots/config.json --out docs/screenshots --readme-file README.md
+          git add docs/screenshots README.md
+          git diff --cached --quiet && { echo "the README's pictures are unchanged"; exit 0; }
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "README screenshots from ${SHA::7}"
+          for try in 1 2 3; do
+            git push -q origin "HEAD:$BRANCH" && exit 0
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              pull -q --rebase origin "$BRANCH" || exit 1
+          done
+          exit 1

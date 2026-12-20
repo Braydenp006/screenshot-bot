@@ -1,0 +1,79 @@
+name: Screenshots iOS
+
+# Every screen of the iOS app on an iPhone and an iPad simulator, light and dark. Sample data only.
+# Uploads the artifact `screenshots-ios`; screenshots-publish.yml puts it in ios/ on the screenshots branch.
+# Pictures are named iphone-<theme>-<screen>.png and ipad-<theme>-<screen>.png. Fill in every TODO.
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/screenshots-ios.yml"] # TODO: the folders that change the app (macOS runners cost more)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SCHEME: App # TODO: the Xcode scheme
+  PROJECT: ios/App.xcodeproj # TODO: or use -workspace below
+  SCREENS: "home search settings" # TODO: each value of the -shotsScreen launch argument
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # TODO: anything the project builds first (a Go or Rust framework, CocoaPods, SwiftPM resolve).
+      - name: Build for the simulator
+        run: |
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO build | tail -20
+      - name: Photograph each screen
+        run: |
+          app=$(find build/dd/Build/Products -name '*.app' -maxdepth 2 | head -1)
+          bundle=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$app/Info.plist")
+          mkdir -p out/shots && : > out/failed.txt
+          # The newest iPhone and iPad simulators on this runner.
+          pick() { xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devs = [d for rt, ds in json.load(sys.stdin)["devices"].items() if "iOS" in rt for d in ds]
+          print([d for d in devs if d["name"].startswith(sys.argv[1])][-1]["udid"])' "$1"; }
+          for form in iphone:iPhone ipad:iPad; do
+            name=${form%%:*}; id=$(pick "${form#*:}")
+            xcrun simctl boot "$id" || true
+            xcrun simctl bootstatus "$id" -b
+            # The status bar always reads 9:41 with full battery and signal, so only the app changes a picture.
+            xcrun simctl status_bar "$id" override --time "9:41" --dataNetwork wifi --wifiBars 3 --cellularMode active \
+              --cellularBars 4 --batteryState charged --batteryLevel 100 || true
+            xcrun simctl install "$id" "$app"
+            for theme in light dark; do
+              xcrun simctl ui "$id" appearance "$theme" || true
+              for s in $SCREENS; do
+                out="out/shots/$name-$theme-$s.png"
+                xcrun simctl terminate "$id" "$bundle" >/dev/null 2>&1 || true
+                xcrun simctl launch "$id" "$bundle" -shots YES -shotsScreen "$s" >/dev/null
+                sleep 6 # TODO: raise it if a screen loads slowly
+                # A launch that crashed gets no picture, so the gallery never shows the home screen in its place.
+                if ! xcrun simctl spawn "$id" launchctl list | grep -q "$bundle"; then
+                  echo "::error::$out: the app is not running"; echo "$out: not running" >> out/failed.txt; continue
+                fi
+                xcrun simctl io "$id" screenshot "$out"
+              done
+            done
+            xcrun simctl ui "$id" appearance light || true
+            xcrun simctl shutdown "$id" || true
+          done
+          ls out/shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-ios
+          path: out/shots/
+          if-no-files-found: ignore
+      - name: Check every screen opened
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -s out/failed.txt ]; then
+            { echo "### iOS screens that did not open"; echo; sed 's/^/- /' out/failed.txt; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$(wc -l < out/failed.txt) screen(s) did not open"; exit 1
+          fi

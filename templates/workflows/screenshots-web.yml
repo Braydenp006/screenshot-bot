@@ -1,0 +1,33 @@
+name: Screenshots web
+
+# Every page of the web UI in Chromium and WebKit, at a desktop window's size and a phone's, light and dark.
+# Uploads the artifact `screenshots-web`; screenshots-publish.yml puts it in web/ on the screenshots branch.
+# Fill in every TODO, and the pages in tools/screenshots/web-shots.mjs.
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "tools/screenshots/**", ".github/workflows/screenshots-web.yml"] # TODO: the folders that change the UI
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      # TODO: build the app and install its dependencies (npm ci, a Go or Python server, ...).
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit
+      - run: node tools/screenshots/web-shots.mjs out/shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-web
+          path: out/shots/
+          if-no-files-found: ignore

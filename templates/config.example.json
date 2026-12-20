@@ -1,0 +1,48 @@
+{
+  "title": "Example screenshots",
+  "intro": "Every picture CI took of the latest build on main, with sample data only, sorted by platform and form factor. Click a picture to see it full size.",
+  "threshold": 0.001,
+  "tolerance": 32,
+  "columns": 4,
+  "thumbnail": 800,
+  "platforms": [
+    {
+      "name": "iPhone and iPad",
+      "folder": "ios",
+      "forms": [
+        {"name": "iPhone", "match": "iphone-*", "width": 200},
+        {"name": "iPad", "match": "ipad-*", "width": 280}
+      ]
+    },
+    {
+      "name": "Android",
+      "folder": "android",
+      "forms": [
+        {"name": "Phone", "match": "phone-*", "width": 200},
+        {"name": "Tablet", "match": "tablet-*", "width": 360},
+        {"name": "Foldable, open", "match": "fold-inner-*", "width": 300},
+        {"name": "Foldable, closed", "match": "fold-outer-*", "width": 200}
+      ]
+    },
+    {
+      "name": "Web",
+      "folder": "web",
+      "forms": [
+        {"name": "Desktop, Chromium", "match": "chromium-desktop-*", "width": 380},
+        {"name": "Desktop, WebKit", "match": "webkit-desktop-*", "width": 380},
+        {"name": "Phone, Chromium", "match": "chromium-phone-*", "width": 200},
+        {"name": "Phone, WebKit", "match": "webkit-phone-*", "width": 200}
+      ]
+    }
+  ],
+  "readme": {
+    "height": 900,
+    "max_width": 1800,
+    "images": [
+      {"name": "iphone", "frame": "phone", "caption": "iPhone, light and dark", "shots": ["ios/iphone-light-home.png", "ios/iphone-dark-home.png"]},
+      {"name": "android-phone", "frame": "phone", "caption": "Android, light and dark", "shots": ["android/phone-light-home.png", "android/phone-dark-home.png"]},
+      {"name": "ipad", "frame": "tablet", "caption": "iPad, light and dark", "shots": ["ios/ipad-light-home.png", "ios/ipad-dark-home.png"]},
+      {"name": "web", "frame": "desktop", "height": 700, "caption": "Web, light and dark", "shots": ["web/chromium-desktop-light-home.png", "web/chromium-desktop-dark-home.png"]}
+    ]
+  }
+}

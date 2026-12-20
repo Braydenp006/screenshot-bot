@@ -1,0 +1,130 @@
+name: Screenshots Android
+
+# Every screen of the Android app in an emulator, as a phone, a tablet and a foldable, light and dark. Sample data only.
+# Uploads the artifact `screenshots-android`; screenshots-publish.yml puts it in android/ on the screenshots branch.
+# Fill in every TODO. See references/pitfalls.md in screenshot-bot before changing the capture loop.
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/screenshots-android.yml"] # TODO: the folders that change the app
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APP_ID: com.example.app # TODO: the application id
+  ACTIVITY: .MainActivity # TODO: the activity that reads the screenshot extras
+  SCREENS: "home search settings" # TODO: each value of the shotsScreen extra
+  IMAGE: "system-images;android-35;google_apis;x86_64"
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: 21 # TODO: the project's Java
+          cache: gradle
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+      - run: sdkmanager "emulator" "platform-tools" "$IMAGE"
+      # TODO: the debug build. The emulator is x86_64: if the app has native code built for arm64 only, build it for
+      # x86_64 too here (ARM translation can crash the app as it opens).
+      - run: ./gradlew assembleDebug
+      - name: Let the emulator use the processor's virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Photograph each screen
+        run: |
+          apk=$(find . -path '*build/outputs/apk/debug/*.apk' | head -1)
+          mkdir -p out/shots && : > out/failed.txt
+          broken=""
+          boot() { # $1 avd name, $2 device profile
+            echo no | avdmanager create avd -n "$1" -k "$IMAGE" -d "$2" --force || return 1
+            $ANDROID_HOME/emulator/emulator -avd "$1" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
+            adb wait-for-device
+            until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 5; done
+            for _ in $(seq 30); do [ "$(adb shell getprop init.svc.bootanim | tr -d '\r')" = stopped ] && break; sleep 2; done
+            sleep 8
+            adb shell svc power stayon true # a screen that sleeps photographs black
+            for a in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $a 0; done
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard
+            adb shell settings put system accelerometer_rotation 0
+            adb shell settings put system user_rotation 0
+            # The status bar always reads 9:41 with full battery and signal, so only the app changes a picture.
+            adb shell settings put global sysui_demo_allowed 1
+            demo() { adb shell am broadcast -a com.android.systemui.demo -e command "$@" >/dev/null || true; }
+            demo enter; demo clock -e hhmm 0941; demo battery -e level 100 -e plugged false
+            demo network -e wifi show -e level 4 -e mobile show -e datatype none -e level 4; demo notifications -e visible false
+            adb install -r -g "$apk"
+            broken=""
+          }
+          halt() { adb emu kill || true; while adb devices | grep -q emulator; do sleep 2; done; }
+          # Opens one screen and waits until the app really holds focus. A screen that never opens gets no picture (never
+          # the launcher in its place), its crash in the log, and a line in out/failed.txt, which fails the run at the end.
+          capture() { # $1 picture path, $2 "first" for a device's first screen, $3... am start extras
+            out="$1"; first="$2"; shift 2
+            if [ -n "$broken" ]; then echo "$out: skipped, the app did not open on $broken" >> out/failed.txt; return 0; fi
+            up=0
+            for try in 1 2 3; do
+              adb shell input keyevent KEYCODE_WAKEUP
+              adb shell am force-stop "$APP_ID"
+              adb shell am start -W -S -n "$APP_ID/$ACTIVITY" "$@" >/dev/null || true
+              for _ in $(seq 15); do
+                if adb shell dumpsys window | grep -q "mCurrentFocus.*$APP_ID"; then up=1; break; fi
+                sleep 2
+              done
+              [ $up = 1 ] && break
+              echo "::warning::$out: not open on try $try ($(adb shell dumpsys window | grep -m1 mCurrentFocus || true))"
+            done
+            if [ $up = 0 ]; then
+              echo "::error::$out: the app did not open; its crash follows"
+              adb logcat -d -b crash -b main -s AndroidRuntime:E DEBUG:F libc:F ActivityManager:E | tail -80 || true
+              echo "$out: did not open" >> out/failed.txt
+              [ "$first" = first ] && broken=$(basename "$out" .png) # the rest of this device's screens are skipped
+              return 0
+            fi
+            sleep 5 # let the first frame and the sample data finish drawing
+            adb exec-out screencap -p > "$out"
+          }
+          shoot() { # $1 name prefix: <form>-<theme>
+            first=first
+            for s in $SCREENS; do
+              capture "out/shots/$1-$s.png" "$first" --ez shots true --es shotsScreen "$s"
+              first=""
+            done
+          }
+          for d in phone:pixel_7 tablet:pixel_tablet; do
+            name=${d%%:*}
+            boot "$name" "${d#*:}"
+            shoot "$name-light"
+            adb shell cmd uimode night yes
+            shoot "$name-dark"
+            adb shell cmd uimode night no
+            halt
+          done
+          # A foldable, open and closed. Never fatal: not every runner image has the profile.
+          if boot fold pixel_fold; then
+            adb emu unfold || true; sleep 4; shoot fold-inner-light || true
+            adb emu fold || true; sleep 4; shoot fold-outer-light || true
+            halt
+          fi
+          ls out/shots; cat out/failed.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-android
+          path: out/shots/
+          if-no-files-found: ignore
+      - name: Check every screen opened
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -s out/failed.txt ]; then
+            { echo "### Android screens that did not open"; echo; sed 's/^/- /' out/failed.txt; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$(wc -l < out/failed.txt) screen(s) did not open; the crash is in the photograph step's log"; exit 1
+          fi
