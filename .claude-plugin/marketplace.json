@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "screenshot-bot",
+  "description": "screenshot-bot: automatic app screenshots in CI, with a gallery, diffs and self-updating README pictures.",
+  "owner": {
+    "name": "Brayden Paterson",
+    "url": "https://github.com/Braydenp006"
+  },
+  "plugins": [
+    {
+      "name": "screenshot-bot",
+      "description": "Sets up automatic app screenshots in GitHub Actions, with a gallery branch, red before-and-after diffs and README pictures that update themselves.",
+      "source": "./",
+      "category": "development"
+    }
+  ]
+}

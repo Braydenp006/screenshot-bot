@@ -1,0 +1,44 @@
+name: Test
+
+# Checks the tools on made-up pictures, then runs the action itself in compare-only mode.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+      - run: python3 scripts/test_shots.py
+      - name: Make sample pictures
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageDraw
+          for folder, name, size in (("ios", "iphone", (390, 844)), ("android", "phone", (360, 800)), ("web", "chromium-desktop", (1280, 800))):
+              for theme, bg in (("light", (245, 240, 230)), ("dark", (30, 30, 34))):
+                  p = Path("sample") / folder / f"{name}-{theme}-home.png"
+                  p.parent.mkdir(parents=True, exist_ok=True)
+                  im = Image.new("RGB", size, bg)
+                  ImageDraw.Draw(im).rectangle((20, 60, size[0] - 20, 120), fill=(200, 150, 40))
+                  im.save(p)
+          PY
+      - name: Run the action (compare only)
+        id: bot
+        uses: ./
+        with:
+          pictures: sample
+          config: templates/config.example.json
+          publish: "false"
+          branch: screenshot-bot-test-gallery # never created: publish is off
+      - run: |
+          echo "changed=${{ steps.bot.outputs.changed }} added=${{ steps.bot.outputs.added }} removed=${{ steps.bot.outputs.removed }}"
+          [ "${{ steps.bot.outputs.added }}" = 6 ]

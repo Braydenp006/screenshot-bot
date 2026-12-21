@@ -1,0 +1,171 @@
+name: screenshot-bot
+description: Publish app screenshots to a gallery branch, show red before-and-after diffs, and keep framed light-and-dark README pictures current.
+author: Brayden Paterson
+branding:
+  icon: image
+  color: red
+
+# Give it a folder of pictures with one folder per platform (for example pictures/ios, pictures/android, pictures/web),
+# taken however you like. On the default branch it publishes them; on any other branch it only compares them with
+# what is published and uploads the diff as an artifact. See README.md for a full workflow.
+inputs:
+  pictures:
+    description: Folder that holds one folder of pictures per platform.
+    required: true
+  config:
+    description: Path to the config file (which pictures go where, and the README pictures). Without one, every folder shows as its own section.
+    required: false
+    default: ""
+  branch:
+    description: The branch the gallery lives on. It is kept to a single commit.
+    required: false
+    default: screenshots
+  publish:
+    description: "true to publish the gallery and README pictures, false to only compare, auto to publish only on the default branch."
+    required: false
+    default: auto
+  readme:
+    description: The README whose screenshot-bot block is refreshed. Empty to leave the README alone.
+    required: false
+    default: README.md
+  readme-pictures:
+    description: Folder for the framed README pictures.
+    required: false
+    default: docs/screenshots
+  commit-message:
+    description: Message for the commit that updates the README pictures. {sha} becomes the short commit.
+    required: false
+    default: "README screenshots from {sha}"
+  token:
+    description: Token that can push to the gallery branch and the default branch.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  changed:
+    description: How many pictures changed since the published ones.
+    value: ${{ steps.compare.outputs.changed }}
+  added:
+    description: How many pictures are new.
+    value: ${{ steps.compare.outputs.added }}
+  removed:
+    description: How many pictures are gone.
+    value: ${{ steps.compare.outputs.removed }}
+  gallery-url:
+    description: Address of the gallery, when published.
+    value: ${{ steps.publish.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Get ready
+      id: setup
+      shell: bash
+      env:
+        PUBLISH: ${{ inputs.publish }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        PICTURES: ${{ inputs.pictures }}
+      run: |
+        python3 -m pip install --quiet --break-system-packages pillow 2>/dev/null || python3 -m pip install --quiet pillow
+        [ -d "$PICTURES" ] || { echo "::error::screenshot-bot: no folder at $PICTURES"; exit 1; }
+        branch=${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}
+        case "$PUBLISH" in
+          true) on=true ;;
+          false) on=false ;;
+          *) [ "$branch" = "$DEFAULT_BRANCH" ] && on=true || on=false ;;
+        esac
+        echo "publish=$on" >> "$GITHUB_OUTPUT"
+        work="$RUNNER_TEMP/screenshot-bot"; rm -rf "$work"; mkdir -p "$work"
+        echo "work=$work" >> "$GITHUB_OUTPUT"
+    - name: Get the published pictures
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+        BRANCH: ${{ inputs.branch }}
+        WORK: ${{ steps.setup.outputs.work }}
+      run: |
+        url="https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+        if git clone -q --depth 1 --branch "$BRANCH" "$url" "$WORK/site" 2>/dev/null; then :; else
+          git init -q "$WORK/site" && git -C "$WORK/site" checkout -q --orphan "$BRANCH" && git -C "$WORK/site" remote add origin "$url"
+        fi
+    - name: Compare
+      id: compare
+      shell: bash
+      env:
+        PICTURES: ${{ inputs.pictures }}
+        CONFIG: ${{ inputs.config }}
+        WORK: ${{ steps.setup.outputs.work }}
+      run: |
+        tool="$GITHUB_ACTION_PATH/scripts/shots.py"
+        cfg=(); [ -n "$CONFIG" ] && cfg=(--config "$CONFIG")
+        mkdir -p "$WORK/before" "$WORK/after"
+        for d in "$PICTURES"/*/; do
+          f=$(basename "$d")
+          [ -d "$WORK/site/$f" ] && mkdir -p "$WORK/before/$f" && cp -R "$WORK/site/$f/." "$WORK/before/$f/"
+          mkdir -p "$WORK/after/$f" && cp -R "$d." "$WORK/after/$f/"
+        done
+        python3 "$tool" compare "$WORK/before" "$WORK/after" "$WORK/changes" "${cfg[@]}" \
+          --source "From commit \`${GITHUB_SHA::7}\`." --json "$WORK/changes.json"
+        for k in changed added removed; do echo "$k=$(jq ".$k | length" "$WORK/changes.json")" >> "$GITHUB_OUTPUT"; done
+        {
+          echo "### Screenshots"; echo
+          jq -r '"\(.changed | length) changed, \(.added | length) new, \(.removed | length) gone."' "$WORK/changes.json"; echo
+          jq -r '(.changed | map("- changed: " + .)) + (.added | map("- new: " + .)) + (.removed | map("- gone: " + .)) | .[]' "$WORK/changes.json" | head -100
+        } >> "$GITHUB_STEP_SUMMARY"
+    - name: Upload the diff
+      if: steps.setup.outputs.publish != 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: screenshot-changes
+        path: ${{ steps.setup.outputs.work }}/changes/
+        if-no-files-found: ignore
+    - name: Publish the gallery
+      id: publish
+      if: steps.setup.outputs.publish == 'true'
+      shell: bash
+      env:
+        PICTURES: ${{ inputs.pictures }}
+        CONFIG: ${{ inputs.config }}
+        BRANCH: ${{ inputs.branch }}
+        WORK: ${{ steps.setup.outputs.work }}
+      run: |
+        tool="$GITHUB_ACTION_PATH/scripts/shots.py"
+        cfg=(); [ -n "$CONFIG" ] && cfg=(--config "$CONFIG")
+        site="$WORK/site"
+        for d in "$PICTURES"/*/; do f=$(basename "$d"); rm -rf "${site:?}/$f" && mkdir -p "$site/$f" && cp -R "$d." "$site/$f/"; done
+        rm -rf "$site/changes"
+        if [ -d "$WORK/changes" ]; then cp -R "$WORK/changes" "$site/changes"; fi
+        python3 "$tool" gallery "$site" "${cfg[@]}" --source "From commit \`${GITHUB_SHA::7}\`."
+        bot=(-c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com")
+        git -C "$site" add -A
+        if ! git -C "$site" diff --cached --quiet; then
+          # One commit only, so the branch does not grow with every run's pictures.
+          git -C "$site" "${bot[@]}" commit -q -m "screenshots from ${GITHUB_SHA::7}"
+          tree=$(git -C "$site" rev-parse 'HEAD^{tree}')
+          new=$(git -C "$site" "${bot[@]}" commit-tree "$tree" -m "latest screenshots")
+          git -C "$site" push -q -f origin "$new:refs/heads/$BRANCH"
+        fi
+        echo "url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$BRANCH" >> "$GITHUB_OUTPUT"
+        echo "Gallery: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$BRANCH" >> "$GITHUB_STEP_SUMMARY"
+    - name: Update the README pictures
+      if: steps.setup.outputs.publish == 'true' && inputs.readme != '' && inputs.config != ''
+      shell: bash
+      env:
+        CONFIG: ${{ inputs.config }}
+        README_FILE: ${{ inputs.readme }}
+        OUT: ${{ inputs.readme-pictures }}
+        MESSAGE: ${{ inputs.commit-message }}
+        WORK: ${{ steps.setup.outputs.work }}
+      run: |
+        # Needs the repository checked out in the workspace (actions/checkout), on the branch to commit to.
+        python3 "$GITHUB_ACTION_PATH/scripts/shots.py" readme "$WORK/site" --config "$CONFIG" --out "$OUT" --readme-file "$README_FILE"
+        git add "$OUT" "$README_FILE"
+        if git diff --cached --quiet; then echo "the README pictures are unchanged"; exit 0; fi
+        bot=(-c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com")
+        git "${bot[@]}" commit -q -m "${MESSAGE//\{sha\}/${GITHUB_SHA::7}}"
+        # A push made with the workflow's own token starts no other workflow, so this never loops.
+        for try in 1 2 3; do
+          git push -q origin "HEAD:$GITHUB_REF_NAME" && exit 0
+          git "${bot[@]}" pull -q --rebase origin "$GITHUB_REF_NAME" || exit 1
+        done
+        exit 1

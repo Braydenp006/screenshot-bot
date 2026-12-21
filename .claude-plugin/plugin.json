@@ -1,0 +1,23 @@
+{
+  "name": "screenshot-bot",
+  "displayName": "screenshot-bot",
+  "version": "0.1.0",
+  "description": "Sets up automatic app screenshots in GitHub Actions: iPhone/iPad, Android and web, light and dark, with a gallery branch, red before-and-after diffs and README pictures that update themselves.",
+  "author": {
+    "name": "Brayden Paterson",
+    "url": "https://github.com/Braydenp006"
+  },
+  "homepage": "https://github.com/Braydenp006/screenshot-bot",
+  "repository": "https://github.com/Braydenp006/screenshot-bot",
+  "license": "MIT",
+  "keywords": [
+    "screenshots",
+    "github-actions",
+    "ios",
+    "android",
+    "playwright",
+    "visual-diff",
+    "readme"
+  ],
+  "icon": "./.claude-plugin/icon.png"
+}

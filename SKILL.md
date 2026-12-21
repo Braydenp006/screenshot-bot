@@ -24,7 +24,9 @@ before changing them.
 | Pictures on Android phone, tablet, foldable | `.github/workflows/screenshots-android.yml` | `templates/workflows/` |
 | Publishing, diffs and the README | `.github/workflows/screenshots-publish.yml` | `templates/workflows/` |
 
-Only copy the platforms the project has. Each picture workflow uploads one artifact named `screenshots-<folder>`; the
+Only copy the platforms the project has. For a simpler setup, the publishing workflow can be replaced by this repo's
+GitHub Action (`uses: Braydenp006/screenshot-bot@main`, see `templates/workflows/screenshots-with-action.yml`), which does
+the same gallery, diff and README work in one step. Each picture workflow uploads one artifact named `screenshots-<folder>`; the
 publish workflow puts it in `<folder>/` on the `screenshots` branch. Keep that naming and nothing else needs wiring.
 
 ## Steps

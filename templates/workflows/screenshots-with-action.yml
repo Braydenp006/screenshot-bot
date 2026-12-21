@@ -1,0 +1,47 @@
+name: Screenshots
+
+# The short way: take pictures however you like, then let the screenshot-bot action publish them. Each picture job uploads
+# an artifact named screenshots-<folder>; the publish job collects them into pictures/<folder>/ and hands them over.
+# On the default branch it publishes the gallery and README pictures; on other branches it uploads a diff instead.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # TODO: build the app and take its pictures into out/shots (see templates/web/web-shots.mjs), or copy the
+      # iOS and Android jobs from screenshots-ios.yml and screenshots-android.yml.
+      - run: echo "take pictures into out/shots"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots-web
+          path: out/shots/
+
+  publish:
+    needs: [web] # TODO: every picture job
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the gallery branch and the README pictures
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: screenshots-*
+          path: downloaded
+      - name: One folder per platform
+        run: |
+          mkdir -p pictures
+          for a in downloaded/screenshots-*/; do f=$(basename "$a"); mv "$a" "pictures/${f#screenshots-}"; done
+      - uses: Braydenp006/screenshot-bot@main # TODO: pin to a release tag or commit
+        with:
+          pictures: pictures
+          config: tools/screenshots/config.json
